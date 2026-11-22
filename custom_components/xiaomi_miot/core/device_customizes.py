@@ -2765,6 +2765,7 @@ DEVICE_CUSTOMIZES = {
         'button_actions': 'start_sweep,stop_sweeping,start_dust_arrest,start_mop_wash,start_dry,stop_dry,'
                           'start_eject,reset_mop_life,reset_brush_life,reset_filter_life',
         'sensor_properties': 'cleaning_area,cleaning_time,dry_left_time',
+        'number_properties': 'volume',
     },
     'xiaomi.vacuum.*': {
         'interval_seconds': 90,

@@ -42,6 +42,8 @@ def test_customizes_match_spec(load_miot_spec):
         assert name in actions, name
     for name in cus["sensor_properties"].split(","):
         assert any(p.name == name for p in props), name
+    for name in cus["number_properties"].split(","):
+        assert any(p.name == name and p.value_range and p.writeable for p in props), name
 
 
 async def test_room_sweep_action_params(make_device, load_miot_spec):
