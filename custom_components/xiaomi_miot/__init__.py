@@ -24,6 +24,7 @@ from homeassistant.const import (
     STATE_UNKNOWN,
     SERVICE_RELOAD,
 )
+from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers.entity import ToggleEntity, EntityCategory
 from homeassistant.config_entries import ConfigEntry, ConfigEntryAuthFailed
 from homeassistant.helpers.entity_component import EntityComponent
@@ -44,6 +45,7 @@ from .core.miot_spec import (
     MiotResults,
 )
 from .core.xiaomi_cloud import (
+    CLOUD_NETWORK_ERRORS,
     CloudSid,
     MiotCloud,
     MiCloudException,
@@ -286,6 +288,8 @@ async def async_setup_xiaomi_cloud(hass: hass_core.HomeAssistant, config_entry: 
         cloud = await hass_entry.async_get_cloud(CloudSid.XIAOMIIO)
     except (MiCloudVerificationError, MiCloudStsUnauthorized) as exc:
         raise ConfigEntryAuthFailed('Xiaomi authentication failed for this account') from exc
+    except CLOUD_NETWORK_ERRORS as exc:
+        raise ConfigEntryNotReady(f'Xiaomi cloud is unreachable: {type(exc).__name__}') from exc
     except Exception as exc:
         _LOGGER.error('Setup xiaomi cloud for entry: %s failed: %s', entry_id, exc)
         return False
@@ -295,19 +299,35 @@ async def async_setup_xiaomi_cloud(hass: hass_core.HomeAssistant, config_entry: 
         ok = await cloud.async_check_auth(notify=False)
     except (MiCloudAuthenticationError, MiCloudNeedVerify):
         raise ConfigEntryAuthFailed('Xiaomi authentication failed for this account')
+    except CLOUD_NETWORK_ERRORS as exc:
+        _LOGGER.debug('Xiaomi cloud auth probe failed: %s', type(exc).__name__)
+        ok = None
     except MiCloudException:
         return False
     except Exception:
         return False
-    if not ok:
+    # The probe got no answer, which is not a rejected login. A timed out probe
+    # is reported as successful, but any answer would have reset the counter.
+    offline = ok is None or bool(ok and (getattr(cloud, 'attrs', None) or {}).get('timeouts'))
+    if not offline and not ok:
         raise ConfigEntryAuthFailed('Xiaomi authentication failed for this account')
     config[CONF_XIAOMI_CLOUD] = cloud
     try:
-        hass_entry.cloud_devices = await hass_entry.get_cloud_devices()
-        devices = hass_entry.cloud_devices or {}
+        if offline:
+            devices = await _async_get_offline_devices(hass_entry, cloud)
+            config['cloud_offline'] = True
+        else:
+            hass_entry.cloud_devices = await hass_entry.get_cloud_devices()
+            devices = hass_entry.cloud_devices or {}
+    except CLOUD_NETWORK_ERRORS as exc:
+        raise ConfigEntryNotReady(f'Xiaomi cloud is unreachable: {type(exc).__name__}') from exc
     except (MiCloudException, MiCloudAccessDenied) as exc:
         _LOGGER.error('Setup xiaomi cloud for user: %s failed: %s', username, exc)
         return False
+    if not devices and (getattr(cloud, 'attrs', None) or {}).get('timeouts'):
+        # A timed out request reads as an empty list. The counter is reset by
+        # any answered request, so a really empty account does not retry.
+        raise ConfigEntryNotReady('Xiaomi cloud timed out while listing devices')
     if not devices:
         _LOGGER.debug('No Xiaomi cloud devices matched the configured filters for %s', username)
     else:
@@ -317,6 +337,11 @@ async def async_setup_xiaomi_cloud(hass: hass_core.HomeAssistant, config_entry: 
         if not device.spec:
             _LOGGER.warning('%s: Device has no spec %s', device.name_model, device.info.urn)
             continue
+        if offline:
+            if not device.spec.services:
+                _LOGGER.warning('%s: No stored spec, skipped while offline', device.name_model)
+                continue
+            device.pause_cloud('not reachable at startup')
         conn = device.conn_mode
         cfg = {
             CONF_DEVICE: device,
@@ -335,13 +360,29 @@ async def async_setup_xiaomi_cloud(hass: hass_core.HomeAssistant, config_entry: 
             'entry_id': entry_id,
             CONF_CONFIG_VERSION: entry_config.get(CONF_CONFIG_VERSION) or 0,
         }
-        if conn == 'auto' and device.info.model in MIOT_LOCAL_MODELS:
+        if conn == 'auto' and device.info.model in MIOT_LOCAL_MODELS and not device.prefer_cloud:
             cfg['miot_local'] = True
             cfg['miot_cloud'] = False
         config['configs'].append(cfg)
         _LOGGER.debug('Xiaomi cloud device: %s', {**cfg, CONF_TOKEN: '****'})
+    if offline and not config['configs']:
+        for device in hass_entry.devices.values():
+            await device.async_unload()
+        raise ConfigEntryNotReady('Xiaomi cloud is unreachable, no device can be started from the cache')
     hass.data[DOMAIN][entry_id] = config
     return True
+
+
+async def _async_get_offline_devices(hass_entry, cloud):
+    """Return the stored devices if at least one of them can be used in LAN."""
+    devices = {}
+    # Without a service token every request would try to log in again.
+    if cloud.service_token and hass_entry.get_config(CONF_CONN_MODE) in ('auto', 'local'):
+        devices = await hass_entry.load_cached_cloud_devices()
+    if not any(d.get('localip') and d.get('token') for d in devices.values()):
+        raise ConfigEntryNotReady('Xiaomi cloud is unreachable, no cached LAN devices')
+    _LOGGER.warning('Xiaomi cloud is unreachable, use %s cached devices', len(devices))
+    return devices
 
 
 async def async_setup_customizes(hass: hass_core.HomeAssistant, config_entry: config_entries.ConfigEntry):

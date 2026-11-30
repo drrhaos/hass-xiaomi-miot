@@ -850,6 +850,7 @@ class XiaomiMiotFlowHandler(config_entries.ConfigFlow, BaseFlowHandler, domain=D
         user_input = user_input or {}
         bool2selects = [
             'auto_cloud',
+            'prefer_cloud',
             'ignore_offline',
             'miot_local',
             'miot_cloud',

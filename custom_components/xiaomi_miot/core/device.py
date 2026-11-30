@@ -1,6 +1,7 @@
 import logging
 import copy
 import re
+import aiohttp
 from typing import TYPE_CHECKING, Optional, Callable
 from datetime import timedelta
 from functools import cached_property
@@ -32,7 +33,7 @@ from .coordinator import DataCoordinator
 from .miot_spec import MiotSpec, MiotProperty, MiotResults, MiotResult
 from .miio2miot import Miio2MiotHelper
 from .mini_miio import AsyncMiIO
-from .xiaomi_cloud import MiotCloud, MiCloudException
+from .xiaomi_cloud import MiotCloud, MiCloudException, CLOUD_NETWORK_ERRORS
 from .utils import (
     CustomConfigHelper,
     get_customize_via_model,
@@ -179,6 +180,8 @@ class Device(CustomConfigHelper):
     _local_state = None
     _cloud_fails = 0
     _cloud_state = None
+    _cloud_retry_at = None
+    CLOUD_RETRY_SECONDS = 60
     _lan_check_fails = 0
     _proxy_device = None
     _miot_mapping = None
@@ -878,6 +881,8 @@ class Device(CustomConfigHelper):
             return False
         if self.local_only:
             return True
+        if self.prefer_cloud:
+            return self.cloud_paused
         if self.miio2miot:
             return True
         if self.custom_config_bool('miot_local'):
@@ -901,6 +906,34 @@ class Device(CustomConfigHelper):
         if self.custom_config_bool('miot_cloud'):
             return True
         return True
+
+    @property
+    def prefer_cloud(self):
+        """Use the cloud first and LAN only while the cloud is unreachable."""
+        if self.conn_mode != 'auto' or not self.cloud or not self.local:
+            return False
+        return bool(self.custom_config_bool('prefer_cloud'))
+
+    @property
+    def cloud_paused(self):
+        if self._cloud_retry_at is None or not self.prefer_cloud:
+            return False
+        return self.hass.loop.time() < self._cloud_retry_at
+
+    def pause_cloud(self, reason):
+        """Use LAN for a while, so that every poll does not wait for the cloud."""
+        if not self.prefer_cloud:
+            return
+        if self._cloud_retry_at is None:
+            # Only the type: a message can contain the request url.
+            reason = type(reason).__name__ if isinstance(reason, BaseException) else reason
+            self.log.warning('%s: Cloud is unavailable, use LAN: %s', self.name, reason)
+        self._cloud_retry_at = self.hass.loop.time() + self.CLOUD_RETRY_SECONDS
+
+    def resume_cloud(self):
+        if self._cloud_retry_at is not None:
+            self._cloud_retry_at = None
+            self.log.info('%s: Cloud is available again', self.name)
 
     @property
     def auto_cloud(self):
@@ -1077,9 +1110,23 @@ class Device(CustomConfigHelper):
                     self.log.info('Cloud request succeeded again after %s failures, marking available', self._cloud_fails)
                 self._cloud_fails = 0
                 self._cloud_state = True
+                self.resume_cloud()
                 results = self.normalize_miot_results(results)
                 self.miot_results.set_results(results, mapping)
-            except MiCloudException as exc:
+            except (MiCloudException, *CLOUD_NETWORK_ERRORS) as exc:
+                if self.prefer_cloud:
+                    self.pause_cloud(exc)
+                    return await self.update_miot_status(
+                        mapping=mapping,
+                        use_local=True,
+                        use_cloud=False,
+                        auto_cloud=False,
+                        check_lan=False,
+                        max_properties=max_properties,
+                        chunk_services=chunk_services,
+                    )
+                if not isinstance(exc, MiCloudException):
+                    raise
                 was_unavailable = self._cloud_state is False
                 self._cloud_fails += 1
                 self._cloud_state = self._cloud_fails <= 3
@@ -1206,7 +1253,16 @@ class Device(CustomConfigHelper):
                     )
                     results = await self.cloud.async_get_properties_for_mapping(self.did, mapping)
             elif self.cloud and not self.local_only:
-                results = await self.cloud.async_get_properties_for_mapping(self.did, mapping)
+                try:
+                    results = await self.cloud.async_get_properties_for_mapping(self.did, mapping)
+                    if results is None and self.prefer_cloud:
+                        raise MiCloudException('Cloud API returned None response')
+                    self.resume_cloud()
+                except (MiCloudException, *CLOUD_NETWORK_ERRORS) as exc:
+                    if not self.prefer_cloud:
+                        raise
+                    self.pause_cloud(exc)
+                    results = await self.local.async_get_properties_for_mapping(did=self.did, mapping=mapping)
         except (DeviceException, MiCloudException, OSError) as exc:
             self.log.error(
                 'Got exception while get properties: %s, mapping: %s, miio: %s',
@@ -1221,6 +1277,24 @@ class Device(CustomConfigHelper):
             self.dispatch(self.decode(results))
         result = MiotResults(results, mapping)
         return result.to_attributes()
+
+    async def _async_cloud_or_local(self, cloud_method, local_method, params, local_params):
+        """Send a command by cloud, or by LAN if it surely was not sent.
+
+        After a timeout or a broken connection the device may already have got the
+        command, e.g. started cleaning. Such a command is reported as failed and is
+        never repeated, only the following ones use LAN.
+        """
+        try:
+            result = await cloud_method(params)
+        except CLOUD_NETWORK_ERRORS as exc:
+            self.pause_cloud(exc)
+            if not isinstance(exc, aiohttp.ClientConnectorError):
+                raise MiCloudException('No answer from cloud, the command is not repeated') from exc
+            return await self.local.async_send(local_method, local_params)
+        if result is None:
+            self.pause_cloud('no answer')
+        return result
 
     async def async_set_properties(self, params):
         results = []
@@ -1245,6 +1319,10 @@ class Device(CustomConfigHelper):
                     for param in cloud_params
                     if (res := await self.cloud.async_set_props([param]))
                 ])
+            elif self.prefer_cloud:
+                results.extend(await self._async_cloud_or_local(
+                    self.cloud.async_set_props, 'set_properties', cloud_params, cloud_params,
+                ) or [])
             else:
                 results.extend(await self.cloud.async_set_props(cloud_params) or [])
         self.log.debug('Set properties: %s', [params, cloud_params, results])
@@ -1315,7 +1393,15 @@ class Device(CustomConfigHelper):
         elif self.use_cloud:
             cloud = self.cloud
         try:
-            if cloud:
+            if cloud and self.prefer_cloud:
+                act = kwargs.get('action') or (
+                    self.spec and siid in self.spec.services and self.spec.services[siid].actions.get(aiid)
+                )
+                lpms = {**pms, 'in': act.in_params(pms['in'])} if act else pms
+                result = await self._async_cloud_or_local(
+                    cloud.async_do_action, 'action', pms, lpms,
+                )
+            elif cloud:
                 result = await cloud.async_do_action(pms)
             elif self.miio2miot and self.miio2miot.has_setter(siid, aiid=aiid):
                 result = await self.miio2miot.async_call_action(self.local, siid, aiid, params)

@@ -476,8 +476,10 @@ class MiotXiaomiVacuumEntity(MiotVacuumEntity):
         cloud = self.xiaomi_cloud
         if not cloud:
             return {}
-        homes = await cloud.async_get_homerooms() or []
-        devices = await cloud.async_get_devices_by_key('did') or {}
+        # Stored rooms are enough while the cloud is down, do not wait for it.
+        kws = {'cached': True} if self.device.cloud_paused else {}
+        homes = await cloud.async_get_homerooms(**kws) or []
+        devices = await cloud.async_get_devices_by_key('did', **kws) or {}
         home_id = (devices.get(self.device.did) or {}).get('home_id')
         rooms = {}
         for home in homes:

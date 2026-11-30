@@ -128,6 +128,7 @@ domain.your_entity_id:
   miot_cloud_write: true  # Enable miot cloud (only write)
   miot_cloud_action: true # Enable miot cloud (only action)
   check_lan: true         # Check LAN connection in cloud mode
+  prefer_cloud: true      # Cloud first, LAN while the cloud is unreachable (Automatic mode only)
   miio_properties: power,battery # Get miio properties to state attributes
   miio_cloud_props: prop.power,event.dev_online
 

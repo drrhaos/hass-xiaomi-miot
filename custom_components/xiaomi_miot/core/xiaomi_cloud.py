@@ -46,6 +46,15 @@ class CloudSid(StrEnum):
 REAUTH_SIDS = frozenset({CloudSid.XIAOMIIO, CloudSid.MICOAPI})
 
 
+# The cloud could not be reached. These say nothing about the credentials.
+CLOUD_NETWORK_ERRORS = (
+    aiohttp.ClientError,
+    asyncio.TimeoutError,
+    requests.exceptions.ConnectionError,
+    requests.exceptions.Timeout,
+)
+
+
 class MiCloudAuthenticationError(MiCloudAccessDenied):
     """Typed outcome: credentials/captcha/STS token are no longer valid."""
 
@@ -465,7 +474,7 @@ class MiotCloud(micloud.MiCloud):
                     }
         return result
 
-    async def async_get_devices(self, renew=False, return_all=False):
+    async def async_get_devices(self, renew=False, return_all=False, cached=False):
         if not self.user_id:
             return None
         fnm = f'xiaomi_miot/devices-{self.user_id}-{self.default_server}.json'
@@ -482,6 +491,9 @@ class MiotCloud(micloud.MiCloud):
             cds = dat.get('devices') or []
             if not renew and dat.get('update_time', 0) > (now - 86400):
                 dvs = cds
+        if cached:
+            # Whatever its age, without any request.
+            return dat if return_all else cds
         if not dvs:
             try:
                 hls = await self.get_home_devices()
@@ -500,7 +512,10 @@ class MiotCloud(micloud.MiCloud):
                     }
                     await store.async_save(dat)
                     _LOGGER.info('Got %s devices from xiaomi cloud', len(dvs))
-            except requests.exceptions.ConnectionError as exc:
+                elif cds and self.attrs.get('timeouts'):
+                    dvs = cds
+                    _LOGGER.warning('Get xiaomi devices timed out, use cached %s devices.', len(cds))
+            except CLOUD_NETWORK_ERRORS as exc:
                 if not cds:
                     raise exc
                 dvs = cds
@@ -512,12 +527,12 @@ class MiotCloud(micloud.MiCloud):
     async def async_renew_devices(self):
         return await self.async_get_devices(renew=True)
 
-    async def async_get_devices_by_key(self, key, renew=False, filters=None):
+    async def async_get_devices_by_key(self, key, renew=False, filters=None, cached=False):
         dat = {}
         if filters is None:
             filters = {}
         fls = ['ssid', 'bssid', 'home_id', 'model', 'did']
-        dvs = await self.async_get_devices(renew=renew) or []
+        dvs = await self.async_get_devices(renew=renew, **({'cached': True} if cached else {})) or []
         if not dvs:
             _LOGGER.warning('No devices returned by Xiaomi cloud for %s (%s)', self.username, self.default_server)
         for d in dvs:
@@ -545,8 +560,8 @@ class MiotCloud(micloud.MiCloud):
                 dat[k] = d
         return dat
 
-    async def async_get_homerooms(self, renew=False):
-        dat = await self.async_get_devices(renew=renew, return_all=True) or {}
+    async def async_get_homerooms(self, renew=False, cached=False):
+        dat = await self.async_get_devices(renew=renew, return_all=True, cached=cached) or {}
         return dat.get('homes') or []
 
     async def async_get_beaconkey(self, did):

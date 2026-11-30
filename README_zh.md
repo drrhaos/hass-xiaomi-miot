@@ -163,6 +163,7 @@ domain.your_entity_id:
   miot_cloud_write: true  # 仅写属性使用云端模式
   miot_cloud_action: true # 仅action使用云端模式
   check_lan: true         # 云端模式下检查设备在局域网是否可用
+  prefer_cloud: true      # 优先使用云端，云端不可用时使用局域网（仅自动模式）
   miio_properties: power,battery # 获取miio属性到实体的属性中
   miio_cloud_props: prop.power,event.dev_online
 

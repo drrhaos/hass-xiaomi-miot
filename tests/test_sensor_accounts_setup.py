@@ -37,7 +37,7 @@ class _DummySceneHistorySensor:
 
     def __init__(self, *args, **kwargs):
         self.coordinator = SimpleNamespace(
-            async_config_entry_first_refresh=AsyncMock()
+            async_refresh=AsyncMock()
         )
         _DummySceneHistorySensor.created.append(self)
 
@@ -119,7 +119,7 @@ async def test_concurrent_account_setup_adds_one_message_sensor(hass):
         def __init__(self, hass, cloud):
             self._attr_unique_id = f"xiaomi_miot-mihome-message-{cloud.account_key}"
             self.coordinator = SimpleNamespace(
-                async_config_entry_first_refresh=self._first_refresh
+                async_refresh=self._first_refresh
             )
 
         async def _first_refresh(self):
@@ -176,7 +176,7 @@ async def test_same_user_in_two_regions_gets_two_message_sensors(hass):
             self._attr_unique_id = f"xiaomi_miot-mihome-message-{cloud.account_key}"
             self.entity_id = sensor_module._message_entity_id(cloud)
             self.coordinator = SimpleNamespace(
-                async_config_entry_first_refresh=AsyncMock()
+                async_refresh=AsyncMock()
             )
 
     def make_adder():
@@ -232,7 +232,7 @@ async def test_non_cn_legacy_message_entity_is_renamed(hass):
         def __init__(self, hass, cloud):
             self._attr_unique_id = f"xiaomi_miot-mihome-message-{cloud.account_key}"
             self.coordinator = SimpleNamespace(
-                async_config_entry_first_refresh=AsyncMock()
+                async_refresh=AsyncMock()
             )
 
     cloud = _fake_cloud(user_id, "sg")
@@ -271,7 +271,7 @@ async def test_cn_legacy_message_entity_keeps_entity_id(hass):
         def __init__(self, hass, cloud):
             self._attr_unique_id = f"xiaomi_miot-mihome-message-{cloud.account_key}"
             self.coordinator = SimpleNamespace(
-                async_config_entry_first_refresh=AsyncMock()
+                async_refresh=AsyncMock()
             )
 
     cloud = _fake_cloud(user_id, "cn")

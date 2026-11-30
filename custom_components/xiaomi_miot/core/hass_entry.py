@@ -208,6 +208,22 @@ class HassEntry:
                     self.mac_to_did[mac] = did
             return self.cloud_devices or {}
 
+    async def load_cached_cloud_devices(self):
+        """Use the stored device list while the cloud is unreachable."""
+        cloud = await self.get_cloud()
+        if not cloud:
+            return {}
+        devices = await cloud.async_get_devices_by_key(
+            'did', filters=self.get_config(), cached=True,
+        ) or {}
+        if devices:
+            # _cloud_devices_updated is kept, so the next renew asks the cloud.
+            self.cloud_devices = devices
+            self.mac_to_did.clear()
+            for did, info in devices.items():
+                self.mac_to_did[info.get('mac') or did] = did
+        return devices
+
     async def get_cloud_device(self, did=None, mac=None, renew=False):
         devices = await self.get_cloud_devices(renew=renew)
         if mac and not did:

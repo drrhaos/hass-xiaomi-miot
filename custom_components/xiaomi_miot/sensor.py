@@ -30,6 +30,7 @@ from . import (
     MiotEntity,
     BaseSubEntity,
     MiCoordinatorEntity,
+    CLOUD_NETWORK_ERRORS,
     MiotCloud,
     async_setup_config_entry,
     bind_services_to_entries,
@@ -96,6 +97,9 @@ def _migrate_message_entity(hass, cloud):
 async def async_setup_entry(hass, config_entry, async_add_entities):
     entry = HassEntry.init(hass, config_entry).new_adder(ENTITY_DOMAIN, async_add_entities)
     cloud = await entry.get_cloud()
+    # Waiting for an unreachable cloud can exceed the platform setup timeout.
+    runtime = hass.data[DOMAIN].get(getattr(config_entry, 'entry_id', None)) or {}
+    offline = runtime.get('cloud_offline')
 
     if cloud:
         # One account can be added once per region; user_id alone is not unique.
@@ -110,19 +114,27 @@ async def async_setup_entry(hass, config_entry, async_add_entities):
                 if not account.get('messenger'):
                     _migrate_message_entity(hass, cloud)
                     entity = MihomeMessageSensor(hass, cloud)
-                    await entity.coordinator.async_config_entry_first_refresh()
+                    # ConfigEntryNotReady is not retried from a platform and would
+                    # drop every sensor. The coordinator retries on its own.
+                    if not offline:
+                        await entity.coordinator.async_refresh()
                     account['messenger'] = entity
                     async_add_entities([entity], update_before_add=False)
 
         if not entry.get_config('disable_scene_history'):
-            homes = await cloud.async_get_homerooms()
+            try:
+                homes = await cloud.async_get_homerooms(**({'cached': True} if offline else {}))
+            except CLOUD_NETWORK_ERRORS as exc:
+                _LOGGER.warning('Get xiaomi homes failed, skip scene history: %s', type(exc).__name__)
+                homes = []
             for home in homes:
                 home_id = home.get('id')
                 if account.get(f'scene_history_{home_id}'):
                     continue
 
                 entity = MihomeSceneHistorySensor(hass, cloud, home_id, home.get('uid'))
-                await entity.coordinator.async_config_entry_first_refresh()
+                if not offline:
+                    await entity.coordinator.async_refresh()
                 account[f'scene_history_{home_id}'] = entity
                 async_add_entities([entity], update_before_add=False)
 
