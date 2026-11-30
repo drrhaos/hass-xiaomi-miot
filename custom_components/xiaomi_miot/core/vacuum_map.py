@@ -32,6 +32,7 @@ MAX_FILE_BYTES = 2 * 1024 * 1024
 UNKNOWN = 32767
 SEGMENT_MASK = 0x3F
 SEARCH_RADIUS = 6  # cells around the robot, it can be drawn next to a wall
+CHARGER_STEP = 200  # mm, smaller moves of the charger are not stored
 PATH_STEP = 120  # mm between the points to keep
 PATH_LIMIT = 800
 PATH_RE = re.compile(r'([MWSLl])(-?\d+),(-?\d+)')
@@ -117,10 +118,12 @@ class VacuumMap:
     def __init__(self, iv: str | None = None):
         self.iv = iv
         self.rooms_frame: Frame | None = None
+        self.rooms_raw = None  # changed only together with the rooms, see `_set_rooms`
         self.segments = {}
         self.robot = None
         self.charger = None
         self.path = []  # strokes, each is a list of [x, y]
+        self.active_segments = None  # selected for the cleaning, None is unknown
         self._frame_id = None
 
     def apply(self, raw: str):
@@ -136,11 +139,44 @@ class VacuumMap:
         self.robot = frame.robot or self.robot
         self.charger = frame.charger or self.charger
         self._add_path(frame.data.get('tr') or '', connected)
+        if isinstance(selected := frame.data.get('sa'), list):
+            # [[segment id, and the settings of its cleaning], ...]
+            self.active_segments = [
+                item[0] for item in selected
+                if isinstance(item, list) and item and isinstance(item[0], int)
+            ]
         if saved := frame.data.get('rism'):
             # The saved map has the rooms, in the same coordinates.
-            rooms = decode_frame(saved, self.iv)
-            self.rooms_frame = rooms
-            self.segments = _segment_info(rooms.data.get('seg_inf'))
+            self._set_rooms(saved)
+
+    def _set_rooms(self, raw):
+        rooms = decode_frame(raw, self.iv)
+        segments = _segment_info(rooms.data.get('seg_inf'))
+        old = self.rooms_frame
+        # The same rooms can come in another frame, e.g. with a new robot position.
+        if not old or segments != self.segments or any(
+            getattr(old, k) != getattr(rooms, k)
+            for k in ('map_id', 'grid', 'width', 'height', 'left', 'top', 'cells')
+        ):
+            self.rooms_raw = raw
+        self.rooms_frame = rooms
+        self.segments = segments
+
+    def stored(self) -> dict:
+        """What does not depend on the current cleaning."""
+        return {
+            'rooms': self.rooms_raw,
+            'charger': list(self.charger) if self.charger else None,
+        }
+
+    def restore(self, data: dict):
+        if raw := data.get('rooms'):
+            if not isinstance(raw, str):
+                raise VacuumMapError('Wrong stored rooms')
+            self._set_rooms(raw)
+        charger = data.get('charger')
+        if isinstance(charger, list) and len(charger) == 3 and all(isinstance(v, int) for v in charger):
+            self.charger = tuple(charger)
 
     def _add_path(self, text, connected):
         x = y = 0
@@ -191,7 +227,28 @@ class VacuumMap:
             'segment_id': sid,
             'room_id': segment.get('room_id'),
             'room_name': segment.get('name') or (f'Room {sid}' if sid else None),
+            'active_segments': self.active_segments,
             'path': [list(stroke) for stroke in self.path],
+            'rooms': self.rooms(),
+        }
+
+    def rooms(self) -> list:
+        return [
+            {'segment_id': sid, 'room_id': seg['room_id'], 'name': seg['name']}
+            for sid, seg in sorted(self.segments.items())
+        ]
+
+    def as_stored_dict(self) -> dict:
+        """Without the robot and the cleaning: they are unknown while there is no connection."""
+        return {
+            'robot': None,
+            'charger': list(self.charger) if self.charger else None,
+            'segment_id': None,
+            'room_id': None,
+            'room_name': None,
+            'active_segments': None,
+            'path': [],
+            'rooms': self.rooms(),
         }
 
 
@@ -201,15 +258,49 @@ class VacuumMapClient:
     KEY_OBJECT = '6.3'
     URL_APIS = ('v2/home/get_interim_file_url_pro', 'v2/home/get_interim_file_url')
 
-    def __init__(self, hass, cloud_getter, did, model):
+    def __init__(self, hass, cloud_getter, did, model, store=None):
         self.hass = hass
+        self.store = store
+        self._restored = store is None
+        self._received = False  # something from the cloud since the start
         self.did = did
         self._cloud_getter = cloud_getter
         self.map = VacuumMap(MAP_IVS.get(model))
         self._object_time = None
         self._frame_time = 0
 
+    async def async_restore(self):
+        """Read the stored rooms once, before anything from the cloud."""
+        if self._restored:
+            return
+        self._restored = True
+        data = (await self.store.async_load()).get('map')
+        if not isinstance(data, dict):
+            return
+        try:
+            await self.hass.async_add_executor_job(self.map.restore, data)
+        except VacuumMapError as exc:
+            _LOGGER.warning('Can not use the stored vacuum map: %s', exc)
+
+    async def async_stored(self) -> dict | None:
+        await self.async_restore()
+        if not self.map.segments and not self.map.charger:
+            return None
+        return await self.hass.async_add_executor_job(self.map.as_stored_dict)
+
+    async def _async_save(self):
+        if not self.store or not self.map.rooms_raw:
+            return
+        new = self.map.stored()
+        old = (await self.store.async_load()).get('map')
+        if isinstance(old, dict) and old.get('rooms') == new['rooms']:
+            a, b = old.get('charger'), new['charger']
+            if b is None or (a and max(abs(a[0] - b[0]), abs(a[1] - b[1])) < CHARGER_STEP):
+                return
+        await self.store.async_update(map=new)
+
     async def async_update(self) -> dict:
+        await self.async_restore()
         cloud = self._cloud_getter()
         if not cloud:
             raise VacuumMapError('No cloud')
@@ -223,11 +314,14 @@ class VacuumMapClient:
             try:
                 raw = json.loads(item['value'])[0]
                 await self.hass.async_add_executor_job(self.map.apply, raw)
+                self._received = True
             except (VacuumMapError, ValueError, KeyError, IndexError, TypeError) as exc:
                 _LOGGER.debug('Skip a map frame: %s', type(exc).__name__)
             self._frame_time = max(self._frame_time, item.get('time') or 0)
-        if not self.map.robot and not self.map.segments:
+        # The restored rooms are not an answer of the cloud.
+        if not self._received or (not self.map.robot and not self.map.segments):
             raise VacuumMapError('No map yet')
+        await self._async_save()
         return await self.hass.async_add_executor_job(self.map.as_dict)
 
     async def _async_load_file(self, cloud, item):
@@ -255,4 +349,5 @@ class VacuumMapClient:
         # not asked again until the vacuum uploads the next one.
         self._object_time = item.get('time')
         await self.hass.async_add_executor_job(self.map.apply, f'{raw},{key}' if key else raw)
+        self._received = True
         self._frame_time = max(self._frame_time, item.get('time') or 0)

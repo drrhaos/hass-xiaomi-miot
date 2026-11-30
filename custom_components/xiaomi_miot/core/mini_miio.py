@@ -267,7 +267,7 @@ class AsyncMiIO(BasemiIO, BaseProtocol):
             pass
         return False
 
-    async def send(self, method: str, params: Union[dict, list] = None, tries=3):
+    async def send(self, method: str, params: Union[dict, list] = None, tries=3, repeat=True):
         """Send command to miIO device and get result from it. Params can be
         dict or list depend on command.
 
@@ -276,9 +276,15 @@ class AsyncMiIO(BasemiIO, BaseProtocol):
         - {} (empty dict) - device online but can't response on cmd
         - {'id':123,'result':...} - device answered on cmd with good result
         - {'id':123,'error':...}
+
+        With `repeat=False` only the handshake is retried. Every retry has a new
+        message id, so the device would run a repeated action once more.
         """
         offline = False
+        sent = False
         for _ in range(0, tries):
+            if sent and not repeat:
+                break
             sock = AsyncSocket()
             sock.settimeout(self.timeout)
             try:
@@ -288,7 +294,8 @@ class AsyncMiIO(BasemiIO, BaseProtocol):
                 await sock.connect(self.addr)
 
                 # need device_id for send command, can get it from ping cmd
-                if self.delta_ts is None and not await self.ping(sock):
+                # a fresh one if the command can be sent only once
+                if (self.delta_ts is None or not repeat) and not await self.ping(sock):
                     # device doesn't answered on ping
                     offline = True
                     continue
@@ -296,6 +303,7 @@ class AsyncMiIO(BasemiIO, BaseProtocol):
                 # pack each time for new message id
                 msg_id = random.randint(100000000, 999999999)
                 raw_send = self._pack_raw(msg_id, method, params)
+                sent = True
                 sock.sendto(raw_send)
                 # can receive more than 1024 bytes (1056 approximate maximum)
                 raw_recv = await sock.recv(10240)
@@ -325,7 +333,7 @@ class AsyncMiIO(BasemiIO, BaseProtocol):
             # init ping again
             self.delta_ts = None
 
-        if offline:
+        if offline and (repeat or not sent):
             _LOGGER.debug(f"{self.addr[0]} | Device offline")
             return None
 

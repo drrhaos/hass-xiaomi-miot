@@ -100,6 +100,18 @@ def test_names_and_unknown_positions(full_map):
     assert full_map.robot == (900, 100, 0) and full_map.charger == (0, 0, 0)
 
 
+def test_active_segments(full_map):
+    assert full_map.as_dict()["active_segments"] is None
+    full_map.apply(frame(1, "P", sa=[[7, 2, 0, 0, 1], [9, 2], "bad", [], ["x"]]))
+    assert full_map.as_dict()["active_segments"] == [7, 9]
+    full_map.apply(frame(2, "P"))  # not in this frame, nothing is changed
+    assert full_map.as_dict()["active_segments"] == [7, 9]
+    full_map.apply(frame(3, "P", sa=[]))
+    assert full_map.as_dict()["active_segments"] == []
+    full_map.apply(frame(4, "P", sa="wrong"))
+    assert full_map.as_dict()["active_segments"] == []
+
+
 def test_path(full_map):
     full_map.apply(frame(1, "P", tr="S0,0L500,0L0,500"))
     full_map.apply(frame(2, "P", tr="l500,1000"))
@@ -164,12 +176,12 @@ async def test_client_falls_back_to_the_old_url_api(hass, aioclient_mock):
     assert [c.args[0] for c in cloud.async_request_api.await_args_list] == list(vm.VacuumMapClient.URL_APIS)
 
 
-def make_sensor(hass, paused=False):
+def make_sensor(hass, paused=False, store=None):
     device = SimpleNamespace(
         cloud=None, did="d", model=MODEL, unique_id="aa", name="Vacuum",
         hass_device_info=None, cloud_paused=paused,
     )
-    sensor = VacuumMapSensor(hass, device)
+    sensor = VacuumMapSensor(hass, device, store)
     sensor.hass = hass
     sensor.async_write_ha_state = MagicMock()
     return sensor
@@ -190,7 +202,8 @@ async def test_sensor_polls_often_only_while_moving(hass):
 
 async def test_sensor_state_and_outage_without_details(hass, caplog):
     sensor = make_sensor(hass)
-    data = {"robot": [1, 2, 3], "path": [], "room_name": "кухня", "segment_id": 2, "room_id": "7", "charger": None}
+    data = {"robot": [1, 2, 3], "path": [], "room_name": "кухня", "segment_id": 2, "room_id": "7", "charger": None,
+            "active_segments": [2], "rooms": []}
     with patch.object(sensor.client, "async_update", AsyncMock(return_value=data)):
         await sensor.coordinator.async_refresh()
     sensor._handle_coordinator_update()

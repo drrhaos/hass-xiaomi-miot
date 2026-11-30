@@ -26,6 +26,7 @@ from .core.miot_spec import (
     MiotSpec,
     MiotService,
 )
+from .core.vacuum_store import VacuumStore
 
 _LOGGER = logging.getLogger(__name__)
 DATA_KEY = f'{ENTITY_DOMAIN}.{DOMAIN}'
@@ -424,10 +425,15 @@ class MiotXiaomiVacuumEntity(MiotVacuumEntity):
         self._act_room_sweep = miot_service.get_action('start_room_sweep')
         self._rooms_retry_at = None
         self._map_sensor = None
+        self._lan_sensor = None
+        self._schedule_sensor = None
+        self._store = VacuumStore(self.device.hass, self.device.did)
 
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
         self.setup_map_sensor()
+        self.setup_lan_sensor()
+        self.setup_schedule_sensor()
         if self._act_room_sweep:
             await self.async_setup_room_buttons()
 
@@ -436,13 +442,39 @@ class MiotXiaomiVacuumEntity(MiotVacuumEntity):
         if self._map_sensor or not add_sensors or not self.custom_config_bool('vacuum_map'):
             return
         from .vacuum_map_sensor import VacuumMapSensor
-        self._map_sensor = VacuumMapSensor(self.hass, self.device)
+        self._map_sensor = VacuumMapSensor(self.hass, self.device, self._store)
         add_sensors([self._map_sensor], update_before_add=False)
+
+    def setup_lan_sensor(self):
+        add_sensors = self.device.entry.adders.get('binary_sensor')
+        if self._lan_sensor or not add_sensors or not self.custom_config_bool('prefer_cloud'):
+            return
+        if not (prop := self._miot_service.get_property('status')):
+            return
+        from .vacuum_lan_sensor import VacuumLanSensor
+        self._lan_sensor = VacuumLanSensor(self.hass, self.device, prop)
+        add_sensors([self._lan_sensor], update_before_add=False)
+
+    def setup_schedule_sensor(self):
+        add_sensors = self.device.entry.adders.get('sensor')
+        service = self.device.spec.get_service('time')
+        timers = service and service.get_property('timer_clean')
+        if self._schedule_sensor or not add_sensors or not timers:
+            return
+        zone = service.get_property('time_zone')
+        from .vacuum_schedule_sensor import VacuumScheduleSensor
+        self._schedule_sensor = VacuumScheduleSensor(
+            self.device, self._store, timers.full_name, zone.full_name if zone else None,
+            lambda: self._map_sensor.client.map.rooms() if self._map_sensor else [],
+        )
+        add_sensors([self._schedule_sensor], update_before_add=False)
 
     async def async_update(self):
         await super().async_update()
         # The activity is known only after the update of the parent class.
         self.setup_map_sensor()
+        self.setup_lan_sensor()
+        self.setup_schedule_sensor()
         if self._map_sensor:
             self._map_sensor.set_moving(
                 self._available
@@ -487,7 +519,18 @@ class MiotXiaomiVacuumEntity(MiotVacuumEntity):
             if isinstance(custom, list):
                 custom = dict(custom)
             return {str(rid): str(name) for rid, name in custom.items()}
-        return await self.async_get_cloud_rooms()
+        try:
+            rooms = await self.async_get_cloud_rooms()
+        except Exception as exc:
+            # Only the type: a message can contain the request url.
+            self.logger.warning('%s: Failed to get cloud rooms: %s', self.name_model, type(exc).__name__)
+            rooms = {}
+        if rooms:
+            await self._store.async_update(rooms=rooms)
+            return rooms
+        # A timed out request also reads as an empty list.
+        stored = (await self._store.async_load()).get('rooms')
+        return dict(stored) if isinstance(stored, dict) else {}
 
     async def async_get_cloud_rooms(self) -> dict:
         cloud = self.xiaomi_cloud

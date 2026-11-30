@@ -920,6 +920,15 @@ class Device(CustomConfigHelper):
             return False
         return self.hass.loop.time() < self._cloud_retry_at
 
+    @property
+    def cloud_unconfirmed(self):
+        """The cloud failed, and no poll has got an answer from it since then.
+
+        The pause ends before the cloud is checked. A command must not be that
+        check: it would be lost if the cloud still hangs.
+        """
+        return self._cloud_retry_at is not None and self.prefer_cloud
+
     def pause_cloud(self, reason):
         """Use LAN for a while, so that every poll does not wait for the cloud."""
         if not self.prefer_cloud:
@@ -1278,7 +1287,12 @@ class Device(CustomConfigHelper):
         result = MiotResults(results, mapping)
         return result.to_attributes()
 
-    async def _async_cloud_or_local(self, cloud_method, local_method, params, local_params):
+    async def _async_local_action(self, params):
+        # An action may start a cleaning, so it is not repeated without an answer.
+        kws = {'repeat': False} if self.custom_config_bool('prefer_cloud') else {}
+        return await self.local.async_send('action', params, **kws)
+
+    async def _async_cloud_or_local(self, cloud_method, local_method):
         """Send a command by cloud, or by LAN if it surely was not sent.
 
         After a timeout or a broken connection the device may already have got the
@@ -1286,12 +1300,12 @@ class Device(CustomConfigHelper):
         never repeated, only the following ones use LAN.
         """
         try:
-            result = await cloud_method(params)
+            result = await cloud_method()
         except CLOUD_NETWORK_ERRORS as exc:
             self.pause_cloud(exc)
             if not isinstance(exc, aiohttp.ClientConnectorError):
                 raise MiCloudException('No answer from cloud, the command is not repeated') from exc
-            return await self.local.async_send(local_method, local_params)
+            return await local_method()
         if result is None:
             self.pause_cloud('no answer')
         return result
@@ -1300,7 +1314,8 @@ class Device(CustomConfigHelper):
         results = []
         cloud_params = []
         cloud_write = not self.local_only and self.cloud and self.custom_config_bool('miot_cloud_write')
-        if not self.local_only and (self._local_state is False or self.use_cloud or cloud_write):
+        by_cloud = not self.cloud_unconfirmed and (self._local_state is False or self.use_cloud)
+        if not self.local_only and (by_cloud or cloud_write):
             cloud_params = params
         elif self.miio2miot:
             for param in params:
@@ -1321,7 +1336,8 @@ class Device(CustomConfigHelper):
                 ])
             elif self.prefer_cloud:
                 results.extend(await self._async_cloud_or_local(
-                    self.cloud.async_set_props, 'set_properties', cloud_params, cloud_params,
+                    lambda: self.cloud.async_set_props(cloud_params),
+                    lambda: self.local.async_send('set_properties', cloud_params),
                 ) or [])
             else:
                 results.extend(await self.cloud.async_set_props(cloud_params) or [])
@@ -1390,7 +1406,7 @@ class Device(CustomConfigHelper):
             cloud = self.cloud
         elif self.auto_cloud and self._local_state is False:
             cloud = self.cloud
-        elif self.use_cloud:
+        elif self.use_cloud and not self.cloud_unconfirmed:
             cloud = self.cloud
         try:
             if cloud and self.prefer_cloud:
@@ -1399,7 +1415,8 @@ class Device(CustomConfigHelper):
                 )
                 lpms = {**pms, 'in': act.in_params(pms['in'])} if act else pms
                 result = await self._async_cloud_or_local(
-                    cloud.async_do_action, 'action', pms, lpms,
+                    lambda: cloud.async_do_action(pms),
+                    lambda: self._async_local_action(lpms),
                 )
             elif cloud:
                 result = await cloud.async_do_action(pms)
@@ -1411,7 +1428,7 @@ class Device(CustomConfigHelper):
                     if not action and self.spec:
                         action = self.spec.services.get(siid, {}).actions.get(aiid)
                     pms['in'] = action.in_params(params or [])
-                result = await self.local.async_send('action', pms)
+                result = await self._async_local_action(pms)
             result = MiotResult(result or {})
         except (DeviceException, MiCloudException) as exc:
             self.log.warning('Call miot action %s failed: %s', pms, exc)

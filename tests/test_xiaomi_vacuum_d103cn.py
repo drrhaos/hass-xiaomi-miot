@@ -1,14 +1,23 @@
+from datetime import timedelta
 from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 import pytest
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
 from custom_components.xiaomi_miot.core.device_customizes import DEVICE_CUSTOMIZES
+from custom_components.xiaomi_miot.core.vacuum_store import SAVE_DELAY
 from custom_components.xiaomi_miot.vacuum import (
     MiotVacuumEntity,
     MiotXiaomiVacuumEntity,
 )
 
 MODEL = "xiaomi.vacuum.d103cn"
+
+
+async def async_flush(hass):
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=SAVE_DELAY + 5))
+    await hass.async_block_till_done()
 
 CLOUD_HOMES = [
     {"id": 1, "roomlist": [{"id": "101", "name": "Kitchen"}, {"id": "102", "name": ""}]},
@@ -78,8 +87,31 @@ async def test_cloud_rooms_filtered_by_home(make_device, load_miot_spec):
         cloud.return_value = mock_cloud(home_id=1)
         assert await entity.async_get_rooms() == {"101": "Kitchen", "102": "Room 102"}
 
+        # Nothing is stored yet.
         cloud.return_value = None
-        assert await entity.async_get_rooms() == {}
+        assert await make_entity(make_device, load_miot_spec).async_get_rooms() == {}
+
+
+@pytest.mark.parametrize("failure", ["empty", "error", "no_cloud"])
+async def test_stored_rooms_are_used_without_the_cloud(
+    hass, hass_storage, make_device, load_miot_spec, caplog, failure,
+):
+    entity = make_entity(make_device, load_miot_spec)
+    rooms = {"101": "Kitchen", "102": "Room 102"}
+    with patch.object(MiotXiaomiVacuumEntity, "xiaomi_cloud", new_callable=PropertyMock) as prop:
+        prop.return_value = mock_cloud()
+        assert await entity.async_get_rooms() == rooms
+        await async_flush(hass)
+
+        restarted = make_entity(make_device, load_miot_spec)  # reads the file again
+        cloud = mock_cloud()
+        if failure == "empty":
+            cloud.async_get_homerooms.return_value = []
+        elif failure == "error":
+            cloud.async_get_homerooms.side_effect = RuntimeError("https://host/?secret=1")
+        prop.return_value = None if failure == "no_cloud" else cloud
+        assert await restarted.async_get_rooms() == rooms
+    assert "secret" not in caplog.text
 
 
 async def test_custom_room_mapping_overrides_cloud(make_device, load_miot_spec):

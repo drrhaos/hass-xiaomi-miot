@@ -199,3 +199,74 @@ async def test_room_sweep_params_are_the_same_by_lan(hass, load_miot_spec, pause
     assert method == "action"
     assert sent["in"] == [{"piid": 4, "value": "101,102"}]
     assert (sent["siid"], sent["aiid"]) == (srv.iid, action.iid)
+
+
+async def test_commands_wait_for_a_poll_to_confirm_the_cloud(hass):
+    device = make_device(hass)
+    device.pause_cloud("test")
+    device._cloud_retry_at = hass.loop.time() - 1
+    device._local_state = False  # from an old outage
+    assert not device.cloud_paused and device.cloud_unconfirmed
+
+    # The pause is over, but a hanging cloud would lose the command.
+    device.cloud.async_do_action.side_effect = asyncio.TimeoutError()
+    device.cloud.async_set_props.side_effect = asyncio.TimeoutError()
+    assert (await device.async_call_action(2, 1, force_params=True)).is_success
+    await device.async_set_properties([PROP])
+    device.cloud.async_do_action.assert_not_awaited()
+    device.cloud.async_set_props.assert_not_awaited()
+    assert [c.args[0] for c in device.local.async_send.await_args_list] == ["action", "set_properties"]
+
+    # A failed poll keeps LAN, a good one returns the commands to the cloud.
+    device.cloud.async_get_properties_for_mapping = AsyncMock(side_effect=NOT_SENT)
+    await poll(device)
+    assert device.cloud_unconfirmed
+    device._cloud_retry_at = hass.loop.time() - 1
+    device.cloud.async_get_properties_for_mapping = AsyncMock(return_value=RESULT)
+    await poll(device)
+    assert not device.cloud_unconfirmed
+    device.cloud.async_do_action = AsyncMock(return_value={"code": 0})
+    await device.async_call_action(2, 1)
+    device.cloud.async_do_action.assert_awaited_once()
+
+
+async def test_command_during_the_check_of_the_cloud_uses_lan(hass):
+    device = make_device(hass)
+    device.pause_cloud("test")
+    device._cloud_retry_at = hass.loop.time() - 1
+    started, finish = asyncio.Event(), asyncio.Event()
+
+    async def hang(*args):
+        started.set()
+        await finish.wait()
+        raise asyncio.TimeoutError
+
+    device.cloud.async_get_properties_for_mapping = hang
+    task = asyncio.create_task(poll(device))
+    await started.wait()
+    assert (await device.async_call_action(2, 1, force_params=True)).is_success
+    device.cloud.async_do_action.assert_not_awaited()
+    finish.set()
+    await task
+
+
+async def test_lan_action_failure_is_not_sent_by_cloud(hass):
+    device = make_device(hass)
+    device.pause_cloud("test")
+    device.local.async_send.side_effect = DeviceException("no answer")
+    assert not (await device.async_call_action(2, 1, force_params=True)).is_success
+    device.cloud.async_do_action.assert_not_awaited()
+    assert device.local.async_send.await_count == 1
+
+
+@pytest.mark.parametrize("paused", [False, True])
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_lan_actions_are_sent_once_only_for_this_option(hass, enabled, paused):
+    device = make_device(hass, "auto", enabled)
+    if paused:
+        device.pause_cloud("test")
+    else:
+        device.cloud.async_do_action.side_effect = NOT_SENT
+    await device.async_call_action(2, 1, force_params=True)
+    assert device.local.async_send.await_args.kwargs == ({"repeat": False} if enabled else {})
+    await device.local.async_send("get_properties")
