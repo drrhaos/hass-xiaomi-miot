@@ -2753,6 +2753,7 @@ DEVICE_CUSTOMIZES = {
     },
     'xiaomi.vacuum.d103cn': {
         'prefer_cloud': True,
+        'vacuum_map': True,
         'interval_seconds': 120,
         'chunk_coordinators': [
             {'interval': 11, 'props': 'status,fault', 'notify': True},

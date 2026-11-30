@@ -423,14 +423,31 @@ class MiotXiaomiVacuumEntity(MiotVacuumEntity):
         super().__init__(config, miot_service)
         self._act_room_sweep = miot_service.get_action('start_room_sweep')
         self._rooms_retry_at = None
+        self._map_sensor = None
 
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
+        self.setup_map_sensor()
         if self._act_room_sweep:
             await self.async_setup_room_buttons()
 
+    def setup_map_sensor(self):
+        add_sensors = self.device.entry.adders.get('sensor')
+        if self._map_sensor or not add_sensors or not self.custom_config_bool('vacuum_map'):
+            return
+        from .vacuum_map_sensor import VacuumMapSensor
+        self._map_sensor = VacuumMapSensor(self.hass, self.device)
+        add_sensors([self._map_sensor], update_before_add=False)
+
     async def async_update(self):
         await super().async_update()
+        # The activity is known only after the update of the parent class.
+        self.setup_map_sensor()
+        if self._map_sensor:
+            self._map_sensor.set_moving(
+                self._available
+                and self._attr_activity in (VacuumActivity.CLEANING, VacuumActivity.RETURNING)
+            )
         if self._rooms_retry_at is not None and time.monotonic() >= self._rooms_retry_at:
             await self.async_setup_room_buttons()
 
