@@ -1,7 +1,7 @@
 {
   "domain": "xiaomi_miot",
   "name": "Xiaomi Miot",
-  "after_dependencies": ["homekit"],
+  "after_dependencies": ["bluetooth", "homekit"],
   "codeowners": ["@al-one"],
   "config_flow": true,
   "dependencies": [
@@ -16,7 +16,8 @@
   "requirements": [
     "construct>=2.10.68",
     "python-miio>=0.5.12",
-    "micloud>=0.5"
+    "micloud>=0.5",
+    "xiaomi-ble>=0.39.0"
   ],
   "version": "1.1.6"
 }

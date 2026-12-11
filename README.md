@@ -59,6 +59,7 @@ Starting from the v0.4.4 version, the component has added support for selecting 
 - **Automatic**: The component will regularly update [the devices that support miot-spec in LAN](https://github.com/al-one/hass-xiaomi-miot/blob/master/custom_components/xiaomi_miot/core/miot_local_devices.py), and automatically use the local connection for the supported devices (recommended)
 - **Local**: All devices filtered by the integrated configuration will use local connection. If you check the devices that do not support miot in LAN, they will be unavailable
 - **Cloud**: All devices filtered by the integrated configuration will use cloud connection. It is recommended that miio, BLE, ZigBee devices use this mode
+- **BLE**: When the [Bluetooth](https://www.home-assistant.io/integrations/bluetooth) of Home Assistant is set up, the temperature, humidity, battery and illumination of BLE devices are also read from their advertisements, without a gateway. The key comes once from the cloud. A value from Bluetooth is newer than the one from the cloud for an hour, and the device stays available while the cloud is down
 
 **Note:** For **Local** mode, some devices require Home Assistant to be on the same subnet/VLAN. They will not respond to requests from a different subnet. A workaround is to NAT your Home Assistant IP to the device's subnet.
 
@@ -129,6 +130,7 @@ domain.your_entity_id:
   miot_cloud_action: true # Enable miot cloud (only action)
   check_lan: true         # Check LAN connection in cloud mode
   prefer_cloud: true      # Cloud first, LAN while the cloud is unreachable (Automatic mode only)
+  ble_local: false        # Do not read a BLE device by the Bluetooth of Home Assistant (default: true)
   miio_properties: power,battery # Get miio properties to state attributes
   miio_cloud_props: prop.power,event.dev_online
 

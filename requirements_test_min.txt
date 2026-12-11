@@ -1,3 +1,4 @@
 -r requirements_test.txt
 pytest-homeassistant-custom-component==0.13.251
 pycares<5
+xiaomi-ble==0.39.0

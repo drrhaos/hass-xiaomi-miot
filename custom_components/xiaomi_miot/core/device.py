@@ -189,6 +189,7 @@ class Device(CustomConfigHelper):
     _exclude_miot_properties = None
     _unreadable_properties = None
     _unsub_purge = None
+    ble = None
 
     def __init__(self, info: DeviceInfo, entry: HassEntry):
         self.data = {}
@@ -231,6 +232,37 @@ class Device(CustomConfigHelper):
 
         if not self._unsub_purge:
             self._unsub_purge = async_track_time_interval(self.hass, self.async_purge_entities, timedelta(hours=12))
+
+        await self.async_setup_ble()
+
+    async def async_setup_ble(self):
+        """Read a BLE device by the Bluetooth of Home Assistant, see `miot_ble.py`."""
+        from .miot_ble import MiotBle, is_ble_device, map_properties
+        if self.ble or not self.spec or not is_ble_device(self) or not self.info.mac:
+            return
+        if 'bluetooth' not in self.hass.config.components or not self.custom_config_bool('ble_local', True):
+            return
+        if not (properties := map_properties(self.spec)):
+            return
+        ble = MiotBle(self, properties)
+        try:
+            await ble.async_start()
+        except Exception as exc:  # noqa: BLE001
+            self.log.warning('%s: Can not listen to BLE advertisements: %s', self.name, exc)
+            return
+        self.ble = ble
+
+    def on_ble_results(self, results: list):
+        names = {
+            MiotSpec.unique_prop(v.get('siid'), piid=v.get('piid')): k
+            for k, v in self.miot_mapping().items()
+        }
+        for r in results:
+            if name := names.get(MiotSpec.unique_prop(r['siid'], piid=r['piid'])):
+                self.props[name] = r['value']
+        self.available = True
+        self.data['updated'] = dt.now()
+        self.dispatch(self.decode(results))
 
     async def async_refresh_local_device(self):
         """Refresh a local device whose cloud-reported address may have changed."""
@@ -282,6 +314,10 @@ class Device(CustomConfigHelper):
         if self._unsub_purge:
             self._unsub_purge()
             self._unsub_purge = None
+
+        if self.ble:
+            self.ble.stop()
+            self.ble = None
 
     @cached_property
     def did(self):
@@ -1121,6 +1157,8 @@ class Device(CustomConfigHelper):
                 self._cloud_state = True
                 self.resume_cloud()
                 results = self.normalize_miot_results(results)
+                if self.ble:
+                    results = self.ble.filter_cloud_results(results)
                 self.miot_results.set_results(results, mapping)
             except (MiCloudException, *CLOUD_NETWORK_ERRORS) as exc:
                 if self.prefer_cloud:
@@ -1142,10 +1180,14 @@ class Device(CustomConfigHelper):
                 self.miot_results.errors = exc
 
                 if not self._cloud_state:
-                    self.available = False
+                    # A BLE device that is heard by Home Assistant is still there.
+                    self.available = bool(self.ble and self.ble.recent)
                     # Log the transition to unavailable once, not on every poll while the cloud stays down
                     log = self.log.debug if was_unavailable else self.log.error
-                    log('Cloud request failed %s times, marking unavailable. %s', self._cloud_fails, exc)
+                    if self.available:
+                        log('Cloud request failed %s times, values come by BLE. %s', self._cloud_fails, exc)
+                    else:
+                        log('Cloud request failed %s times, marking unavailable. %s', self._cloud_fails, exc)
                 else:
                     self.log.info('Cloud request failed (%sth time), will retry. %s', self._cloud_fails, exc)
 
