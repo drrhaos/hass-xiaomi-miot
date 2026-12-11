@@ -5,7 +5,7 @@ https://github.com/Tasshack/dreame-vacuum
 Copyright (c) 2022 Tasshack, MIT License.
 """
 import re
-from datetime import datetime, time, timedelta
+from datetime import datetime, time, timedelta, timezone, tzinfo
 
 # From left to right, checked with a timer in the Mi Home app.
 DAYS = ('sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat')
@@ -46,14 +46,28 @@ def parse_schedule(raw: str) -> list:
     return sorted(timers, key=lambda t: (t.get('time') or '99', t.get('id') or 0))
 
 
-def next_run(timer: dict, now: datetime) -> datetime | None:
-    """`now` is in the time zone of the vacuum. The day of a one-time timer is unknown."""
+def runs_between(timer: dict, start: datetime, end: datetime, tz: tzinfo) -> list:
+    """The runs after `start` and before `end`, in UTC. `tz` is the time zone of the vacuum.
+
+    UTC, because a local time can be skipped or repeated when the clocks change.
+    The day of a one-time timer is unknown.
+    """
     if timer['state'] != 'enabled' or timer['once']:
-        return None
+        return []
     at = time.fromisoformat(timer['time'])
-    for offset in range(8):
-        day = now.date() + timedelta(days=offset)
-        run = datetime.combine(day, at, now.tzinfo)
-        if DAYS[day.isoweekday() % 7] in timer['days'] and run > now:
-            return run
-    return None
+    day, last = start.astimezone(tz).date(), end.astimezone(tz).date()
+    runs = []
+    while day <= last:
+        if DAYS[day.isoweekday() % 7] in timer['days']:
+            run = datetime.combine(day, at, tz).astimezone(timezone.utc)
+            if start < run < end:
+                runs.append(run)
+        day += timedelta(days=1)
+    return runs
+
+
+def next_run(timer: dict, now: datetime) -> datetime | None:
+    """`now` is in the time zone of the vacuum."""
+    # A weekly timer can be exactly 7 days ahead.
+    runs = runs_between(timer, now, now + timedelta(days=8), now.tzinfo)
+    return runs[0].astimezone(now.tzinfo) if runs else None

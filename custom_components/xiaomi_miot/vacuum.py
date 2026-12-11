@@ -10,6 +10,7 @@ from homeassistant.components.vacuum import (  # noqa: F401
     VacuumActivity,
     VacuumEntityFeature,  # v2022.5
 )
+from homeassistant.helpers import entity_registry as er
 
 from . import (
     DOMAIN,
@@ -426,14 +427,14 @@ class MiotXiaomiVacuumEntity(MiotVacuumEntity):
         self._rooms_retry_at = None
         self._map_sensor = None
         self._lan_sensor = None
-        self._schedule_sensor = None
+        self._schedule_calendar = None
         self._store = VacuumStore(self.device.hass, self.device.did)
 
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
         self.setup_map_sensor()
         self.setup_lan_sensor()
-        self.setup_schedule_sensor()
+        self.setup_schedule_calendar()
         if self._act_room_sweep:
             await self.async_setup_room_buttons()
 
@@ -455,26 +456,30 @@ class MiotXiaomiVacuumEntity(MiotVacuumEntity):
         self._lan_sensor = VacuumLanSensor(self.hass, self.device, prop)
         add_sensors([self._lan_sensor], update_before_add=False)
 
-    def setup_schedule_sensor(self):
-        add_sensors = self.device.entry.adders.get('sensor')
+    def setup_schedule_calendar(self):
+        add_calendars = self.device.entry.adders.get('calendar')
         service = self.device.spec.get_service('time')
         timers = service and service.get_property('timer_clean')
-        if self._schedule_sensor or not add_sensors or not timers:
+        if self._schedule_calendar or not add_calendars or not timers:
             return
         zone = service.get_property('time_zone')
-        from .vacuum_schedule_sensor import VacuumScheduleSensor
-        self._schedule_sensor = VacuumScheduleSensor(
+        from .vacuum_schedule_calendar import VacuumScheduleCalendar
+        self._schedule_calendar = VacuumScheduleCalendar(
             self.device, self._store, timers.full_name, zone.full_name if zone else None,
             lambda: self._map_sensor.client.map.rooms() if self._map_sensor else [],
         )
-        add_sensors([self._schedule_sensor], update_before_add=False)
+        # The calendar replaces the sensor that had the same unique id.
+        ent_reg = er.async_get(self.device.hass)
+        if old := ent_reg.async_get_entity_id('sensor', DOMAIN, self._schedule_calendar.unique_id):
+            ent_reg.async_remove(old)
+        add_calendars([self._schedule_calendar], update_before_add=False)
 
     async def async_update(self):
         await super().async_update()
         # The activity is known only after the update of the parent class.
         self.setup_map_sensor()
         self.setup_lan_sensor()
-        self.setup_schedule_sensor()
+        self.setup_schedule_calendar()
         if self._map_sensor:
             self._map_sensor.set_moving(
                 self._available
