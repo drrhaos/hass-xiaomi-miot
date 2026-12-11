@@ -162,6 +162,12 @@
                     "filter_did": "在排除模式中，如果不勾选任何设备，则相当于接入所有设备",
                     "home_ids": "勾选此项后提交，会回到在当前页面，设备列表会刷新并筛选出已勾选家庭的设备"
                 }
+            },
+            "init": {
+                "menu_options": {
+                    "cloud": "账号和设备",
+                    "tokens": "设备令牌"
+                }
             }
         },
         "error": {
@@ -176,7 +182,9 @@
             "need_identity_captcha": "请先填写图形验证码，手机/邮箱验证码暂时留空。通过后将发送手机/邮箱验证码。"
         },
         "abort": {
-            "show_customizes": "请再次添加[`Xiaomi Miot`](/_my_redirect/config_flow_start?domain=xiaomi_miot)集成来修改自定义选项\n{link}\n{tip}"
+            "show_customizes": "请再次添加[`Xiaomi Miot`](/_my_redirect/config_flow_start?domain=xiaomi_miot)集成来修改自定义选项\n{link}\n{tip}",
+            "show_tokens": "请妥善保管：知道令牌即可在局域网内控制设备。\n\n{tokens}",
+            "no_devices_loaded": "集成未加载，无法获取设备。"
         }
     },
     "system_health": {

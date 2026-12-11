@@ -130,6 +130,36 @@ def parse_beaconkey(value) -> bytes | None:
     return key if len(key) in (12, 16) else None
 
 
+def _key_store(device: 'Device') -> Store:
+    return Store(device.hass, 1, f'{DOMAIN}/ble-{device.did}.json', private=True, atomic_writes=True)
+
+
+async def async_get_beaconkey(device: 'Device') -> bytes | None:
+    """The stored key, or the one of the cloud, which is then stored."""
+    store = _key_store(device)
+    try:
+        stored = await store.async_load() or {}
+    except (ValueError, OSError, HomeAssistantError) as exc:
+        _LOGGER.warning('%s: Can not read the stored BLE key: %s', device.name, type(exc).__name__)
+        stored = {}
+    if key := parse_beaconkey(stored.get('beaconkey')):
+        return key
+    if not (cloud := device.cloud):
+        return None
+    try:
+        key = parse_beaconkey(await cloud.async_get_beaconkey(device.did))
+    except Exception as exc:  # noqa: BLE001
+        # Only the type: a message can contain the request url.
+        _LOGGER.warning('%s: Failed to get the BLE key: %s', device.name, type(exc).__name__)
+        return None
+    if key:
+        await store.async_save({'beaconkey': key.hex()})
+    else:
+        # An unencrypted device has no key, its advertisements are still read.
+        _LOGGER.info('%s: No BLE key in the cloud', device.name)
+    return key
+
+
 class MiotBle:
     def __init__(self, device: 'Device', properties: dict):
         self.device = device
@@ -140,13 +170,12 @@ class MiotBle:
         self._seen = {}  # siid, piid: monotonic time
         self._seen_at = None
         self._key_failed = False
-        self._store = Store(device.hass, 1, f'{DOMAIN}/ble-{device.did}.json', private=True, atomic_writes=True)
 
     async def async_start(self) -> bool:
         from homeassistant.components import bluetooth
         from xiaomi_ble import XiaomiBluetoothDeviceData
 
-        key = await self._async_beaconkey()
+        key = await async_get_beaconkey(self.device)
         self._parser = XiaomiBluetoothDeviceData(key)
         if key and len(key) == 16:
             from cryptography.hazmat.primitives.ciphers.aead import AESCCM
@@ -165,29 +194,6 @@ class MiotBle:
         if self._unsub:
             self._unsub()
             self._unsub = None
-
-    async def _async_beaconkey(self) -> bytes | None:
-        try:
-            stored = await self._store.async_load() or {}
-        except (ValueError, OSError, HomeAssistantError) as exc:
-            _LOGGER.warning('%s: Can not read the stored BLE key: %s', self.device.name, type(exc).__name__)
-            stored = {}
-        if key := parse_beaconkey(stored.get('beaconkey')):
-            return key
-        if not (cloud := self.device.cloud):
-            return None
-        try:
-            key = parse_beaconkey(await cloud.async_get_beaconkey(self.device.did))
-        except Exception as exc:  # noqa: BLE001
-            # Only the type: a message can contain the request url.
-            _LOGGER.warning('%s: Failed to get the BLE key: %s', self.device.name, type(exc).__name__)
-            return None
-        if key:
-            await self._store.async_save({'beaconkey': key.hex()})
-        else:
-            # An unencrypted device has no key, its advertisements are still read.
-            _LOGGER.info('%s: No BLE key in the cloud', self.device.name)
-        return key
 
     def _decode(self, service_info) -> dict | None:
         """The values by the keys of xiaomi-ble, None if the key is wrong."""

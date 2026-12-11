@@ -139,6 +139,12 @@
                     "filter_did": "Фильтр устройств",
                     "did_list": "Список устройств"
                 }
+            },
+            "init": {
+                "menu_options": {
+                    "cloud": "Аккаунт и устройства",
+                    "tokens": "Токены устройств"
+                }
             }
         },
         "error": {
@@ -153,7 +159,9 @@
             "need_identity_captcha": "Сначала введите код с картинки, оставив поле кода из SMS/почты пустым. Затем будет отправлен код подтверждения."
         },
         "abort": {
-            "show_customizes": "[Add a new integration](/_my_redirect/config_flow_start?domain=xiaomi_miot) to modify customization.\n{link}\n{tip}"
+            "show_customizes": "[Add a new integration](/_my_redirect/config_flow_start?domain=xiaomi_miot) to modify customization.\n{link}\n{tip}",
+            "show_tokens": "Не передавайте их никому: зная токен, можно управлять устройством по локальной сети.\n\n{tokens}",
+            "no_devices_loaded": "Интеграция не загружена, её устройства неизвестны."
         }
     },
     "entity": {

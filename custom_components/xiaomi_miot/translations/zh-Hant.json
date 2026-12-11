@@ -149,6 +149,12 @@
                     "did_list": "裝置列表",
                     "home_ids": "篩選家庭 (留白儲存)"
                 }
+            },
+            "init": {
+                "menu_options": {
+                    "cloud": "帳號和裝置",
+                    "tokens": "裝置權杖"
+                }
             }
         },
         "error": {
@@ -163,7 +169,9 @@
             "need_identity_captcha": "請先填寫圖片驗證碼，手機/電子郵件驗證碼暫時留空。通過後將傳送驗證碼。"
         },
         "abort": {
-            "show_customizes": "請再次添加[`Xiaomi Miot`](/_my_redirect/config_flow_start?domain=xiaomi_miot)整合來修改自訂選項\n{link}\n{tip}"
+            "show_customizes": "請再次添加[`Xiaomi Miot`](/_my_redirect/config_flow_start?domain=xiaomi_miot)整合來修改自訂選項\n{link}\n{tip}",
+            "show_tokens": "請妥善保管：知道權杖即可在區域網路內控制裝置。\n\n{tokens}",
+            "no_devices_loaded": "整合未載入，無法取得裝置。"
         }
     },
     "system_health": {

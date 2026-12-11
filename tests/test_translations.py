@@ -45,3 +45,11 @@ def test_translation_has_reauth_keys_without_legacy_micoapi(name):
     cloud = option_steps.get("cloud") or {}
     assert "micoapi_verify" not in (cloud.get("data") or {})
     assert "micoapi_verify" not in (cloud.get("data_description") or {})
+
+
+@pytest.mark.parametrize("name", ["en.json", "ru.json", "uk.json", "zh-Hans.json", "zh-Hant.json"])
+def test_translation_has_the_tokens_menu(name):
+    options = json.loads((TRANS_DIR / name).read_text(encoding="utf-8"))["options"]
+    assert set(options["step"]["init"]["menu_options"]) == {"cloud", "tokens"}
+    assert "{tokens}" in options["abort"]["show_tokens"]
+    assert options["abort"]["no_devices_loaded"]

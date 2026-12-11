@@ -1074,7 +1074,7 @@ class OptionsFlowHandler(config_entries.OptionsFlow, BaseFlowHandler):
         data = self.config_entry.data
         if CONF_USERNAME in data:
             self.config_data = self.saved_config
-            return await self.async_step_cloud(user_input)
+            return self.async_show_menu(step_id='init', menu_options=['cloud', 'tokens'])
 
         if 'customizing_entity' in data or 'customizing_device' in data:
             return self.async_abort(
@@ -1086,6 +1086,29 @@ class OptionsFlowHandler(config_entries.OptionsFlow, BaseFlowHandler):
             )
 
         return await self.async_step_user()
+
+    async def async_step_tokens(self, user_input=None):
+        """The tokens and the BLE keys of the devices, only for the admins: nothing is saved or logged."""
+        from .core.hass_entry import HassEntry
+        from .core.miot_ble import async_get_beaconkey, is_ble_device
+
+        entry = HassEntry.ALL.get(self.config_entry.entry_id)
+        devices = sorted((entry.devices.values() if entry else []), key=lambda d: (d.name or '').lower())
+        if not devices:
+            return self.async_abort(reason='no_devices_loaded')
+
+        def cell(value):
+            return f'`{value}`' if value else '—'
+
+        rows = ['| Name | Model | IP | Token | BLE key |', '|---|---|---|---|---|']
+        for device in devices:
+            key = await async_get_beaconkey(device) if is_ble_device(device) else None
+            name = (device.name or '').replace('|', '\\|')
+            token = None if is_ble_device(device) else device.info.token
+            rows.append(
+                f'| {name} | {device.model} | {device.info.host or "—"} | {cell(token)} | {cell(key and key.hex())} |'
+            )
+        return self.async_abort(reason='show_tokens', description_placeholders={'tokens': '\n'.join(rows)})
 
     async def async_step_user(self, user_input=None):
         errors = {}
