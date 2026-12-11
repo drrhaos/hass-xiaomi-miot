@@ -215,3 +215,96 @@ async def test_cloud_poll_keeps_the_ble_value_and_the_device(ble_device, heard):
     for _ in range(4):
         await device.update_miot_status()
     assert device.available is heard
+
+
+# MJWSD07MMC (xiaomi.sensor_ht.new3pr) is not known by xiaomi-ble. Its frames are
+# made here with a test key, in the format of a frame of a real sensor.
+NEW3PR_MAC = "A4:C1:38:00:00:01"
+NEW3PR_KEY = bytes(range(16))
+
+
+def new3pr_frame(objects: bytes, counter=1, key=NEW3PR_KEY, mac=NEW3PR_MAC):
+    import struct as _struct
+
+    from cryptography.hazmat.primitives.ciphers.aead import AESCCM
+
+    head = b"\x48\x59" + _struct.pack("<H", 0x9AB9) + bytes([counter])
+    ext = b"\x00\x00\x00"
+    nonce = bytes.fromhex(mac.replace(":", ""))[::-1] + head[2:5] + ext
+    sealed = AESCCM(key, tag_length=4).encrypt(nonce, objects, b"\x11")
+    return head + sealed[:-4] + ext + sealed[-4:]
+
+
+TEMPERATURE_23_9 = bytes.fromhex("015c04") + bytes.fromhex("3333bf41")
+HUMIDITY_41 = bytes.fromhex("025c01") + bytes([41])
+BATTERY_87 = bytes.fromhex("034801") + bytes([87])
+CO2_457 = bytes.fromhex("1d6002c901")
+
+
+def test_decode_mibeacon_of_an_unknown_model():
+    from cryptography.hazmat.primitives.ciphers.aead import AESCCM
+
+    from custom_components.xiaomi_miot.core.miot_ble import MiBeaconKeyError, decode_mibeacon
+
+    cipher = AESCCM(NEW3PR_KEY, tag_length=4)
+    frame = new3pr_frame(TEMPERATURE_23_9 + HUMIDITY_41 + BATTERY_87 + CO2_457 + bytes.fromhex("ffff0100"))
+    assert decode_mibeacon(frame, NEW3PR_MAC, cipher) == {
+        "temperature": 23.9, "humidity": 41, "battery": 87, "carbon_dioxide": 457}
+    # Another device, no key, a cut frame.
+    assert decode_mibeacon(frame, NEW3PR_MAC, None) == {}
+    assert decode_mibeacon(frame[:8], NEW3PR_MAC, cipher) == {}
+    with pytest.raises(MiBeaconKeyError):
+        decode_mibeacon(frame, "A4:C1:38:00:00:02", cipher)
+    with pytest.raises(MiBeaconKeyError):
+        decode_mibeacon(frame, NEW3PR_MAC, AESCCM(bytes(16), tag_length=4))
+    # Not encrypted, with the MAC in the frame, a wrong MAC in the frame.
+    mac = bytes.fromhex(NEW3PR_MAC.replace(":", ""))[::-1]
+    plain = b"\x50\x59\xb9\x9a\x01" + mac + HUMIDITY_41
+    assert decode_mibeacon(plain, NEW3PR_MAC, None) == {"humidity": 41}
+    assert decode_mibeacon(plain, "A4:C1:38:00:00:02", None) == {}
+
+
+NEW3PR_SPEC = {
+    "type": "urn:miot-spec-v2:device:temperature-humidity-sensor:0000A00A:xiaomi-new3pr:1:0000D063",
+    "services": [
+        {"iid": 1, "type": "urn:miot-spec-v2:service:device-information:00007801:xiaomi-new3pr:1",
+         "description": "Device Information", "properties": []},
+        {"iid": 7, "type": "urn:miot-spec-v2:service:temperature-humidity-sensor:00007814:xiaomi-new3pr:1",
+         "description": "Temperature Humidity Sensor", "properties": [
+            {"iid": 1001, "type": "urn:miot-spec-v2:property:temperature:00000020:xiaomi-new3pr:1",
+             "description": "Temperature", "format": "float", "unit": "celsius",
+             "access": ["read", "notify"], "value-range": [-30, 100, 0.1]},
+            {"iid": 1002, "type": "urn:miot-spec-v2:property:relative-humidity:0000000C:xiaomi-new3pr:1",
+             "description": "Relative Humidity", "format": "uint8", "unit": "percentage",
+             "access": ["read", "notify"], "value-range": [0, 100, 1]},
+        ]},
+        {"iid": 4, "type": "urn:miot-spec-v2:service:battery:00007805:xiaomi-new3pr:1",
+         "description": "Dry Battery", "properties": [
+            {"iid": 1003, "type": "urn:miot-spec-v2:property:battery-level:00000014:xiaomi-new3pr:1",
+             "description": "Battery Level", "format": "uint8", "unit": "percentage",
+             "access": ["notify", "read"], "value-range": [0, 100, 1]},
+        ]},
+        {"iid": 8, "type": "urn:miot-spec-v2:service:environment:0000780A:xiaomi-new3pr:1",
+         "description": "Environment", "properties": [
+            {"iid": 1029, "type": "urn:miot-spec-v2:property:co2-density:0000004B:xiaomi-new3pr:1",
+             "description": "CO2 Density", "format": "uint16", "unit": "ppm",
+             "access": ["notify", "read"], "value-range": [400, 5000, 1]},
+        ]},
+    ],
+}
+
+
+async def test_unknown_model_updates_the_entities(ble_device, caplog):
+    device = ble_device(mac=NEW3PR_MAC, spec=NEW3PR_SPEC, cloud_key=NEW3PR_KEY.hex())
+    callback = await start(device)
+    for counter, obj in enumerate((TEMPERATURE_23_9, HUMIDITY_41, BATTERY_87, CO2_457), 1):
+        callback(advertisement(NEW3PR_MAC, new3pr_frame(obj, counter)), None)
+    names = ("temperature", "relative_humidity", "battery_level", "co2_density")
+    assert [prop(device, n) for n in names] == [23.9, 41, 87, 457]
+    assert device.available and device.ble.recent
+
+    device.dispatch.reset_mock()
+    callback(advertisement(NEW3PR_MAC, new3pr_frame(TEMPERATURE_23_9, 9, key=bytes(16))), None)
+    callback(advertisement(NEW3PR_MAC, new3pr_frame(TEMPERATURE_23_9, 10, key=bytes(16))), None)
+    assert caplog.text.count("the key is wrong") == 1
+    device.dispatch.assert_not_called()

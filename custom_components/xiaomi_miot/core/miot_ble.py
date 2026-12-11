@@ -2,9 +2,12 @@
 
 The advertisements are decoded by https://github.com/Bluetooth-Devices/xiaomi-ble
 (Apache-2.0), the same library as the `xiaomi_ble` integration of Home Assistant.
+A model that it does not know yet is decoded here, with the objects of
+https://github.com/custom-components/ble_monitor (MIT).
 The key comes once from the cloud and is stored on the disk.
 """
 import logging
+import struct
 import time
 from typing import TYPE_CHECKING
 
@@ -28,7 +31,77 @@ PROPERTIES = {
     'humidity': ('relative_humidity', 'percentage'),
     'battery': ('battery_level', 'percentage'),
     'illuminance': ('illumination', 'lux'),
+    'carbon_dioxide': ('co2_density', 'ppm'),
 }
+
+
+MIBEACON_UUID = '0000fe95-0000-1000-8000-00805f9b34fb'
+
+
+def _float(obj):
+    return round(struct.unpack('<f', obj)[0], 2) if len(obj) == 4 else None
+
+
+def _byte(obj):
+    return obj[0] if len(obj) == 1 else None
+
+
+def _uint16(obj):
+    return obj[0] | obj[1] << 8 if len(obj) == 2 else None
+
+
+# Objects of the models that xiaomi-ble does not know, e.g. MJWSD07MMC (xiaomi.sensor_ht.new3pr).
+OBJECTS = {
+    0x4803: ('battery', _byte),
+    0x5C01: ('temperature', _float),
+    0x5C02: ('humidity', _byte),
+    0x601D: ('carbon_dioxide', _uint16),
+}
+
+
+class MiBeaconKeyError(Exception):
+    """The advertisement can not be decrypted with the key."""
+
+
+def decode_mibeacon(data: bytes, address: str, cipher) -> dict:
+    """The values of a MiBeacon v4/v5 advertisement, by the keys of xiaomi-ble."""
+    if len(data) < 5:
+        return {}
+    frctrl = data[0] | data[1] << 8
+    version, mesh = frctrl >> 12, frctrl >> 7 & 1
+    if version < 4 or mesh or not frctrl >> 6 & 1:
+        return {}
+    mac = bytes.fromhex(address.replace(':', ''))
+    i = 5
+    if frctrl >> 4 & 1:
+        if data[5:11][::-1] != mac:
+            return {}
+        i = 11
+    if frctrl >> 5 & 1:
+        i += 2 if len(data) > i and data[i] & 0x20 else 1
+    payload = data[i:]
+    if frctrl >> 3 & 1:
+        if not cipher:
+            return {}
+        if len(payload) < 9:
+            return {}
+        from cryptography.exceptions import InvalidTag
+        nonce = mac[::-1] + data[2:5] + payload[-7:-4]
+        try:
+            payload = cipher.decrypt(nonce, payload[:-7] + payload[-4:], b'\x11')
+        except InvalidTag as exc:
+            raise MiBeaconKeyError from exc
+    values = {}
+    while len(payload) >= 3:
+        code, size = payload[0] | payload[1] << 8, payload[2]
+        obj, payload = payload[3:3 + size], payload[3 + size:]
+        if len(obj) != size:
+            break
+        if code in OBJECTS:
+            key, decode = OBJECTS[code]
+            if (val := decode(obj)) is not None:
+                values[key] = val
+    return values
 
 
 def is_ble_device(device: 'Device') -> bool:
@@ -62,6 +135,7 @@ class MiotBle:
         self.device = device
         self.properties = properties
         self._parser = None
+        self._cipher = None
         self._unsub = None
         self._seen = {}  # siid, piid: monotonic time
         self._seen_at = None
@@ -74,6 +148,9 @@ class MiotBle:
 
         key = await self._async_beaconkey()
         self._parser = XiaomiBluetoothDeviceData(key)
+        if key and len(key) == 16:
+            from cryptography.hazmat.primitives.ciphers.aead import AESCCM
+            self._cipher = AESCCM(key, tag_length=4)
         self._unsub = bluetooth.async_register_callback(
             self.device.hass,
             self._on_advertisement,
@@ -112,18 +189,32 @@ class MiotBle:
             _LOGGER.info('%s: No BLE key in the cloud', self.device.name)
         return key
 
-    def _on_advertisement(self, service_info, change=None):
+    def _decode(self, service_info) -> dict | None:
+        """The values by the keys of xiaomi-ble, None if the key is wrong."""
+        from xiaomi_ble.devices import DEVICE_TYPES
+        data = service_info.service_data.get(MIBEACON_UUID) or b''
+        if len(data) >= 4 and data[2] | data[3] << 8 not in DEVICE_TYPES:
+            try:
+                return decode_mibeacon(data, service_info.address, self._cipher)
+            except MiBeaconKeyError:
+                return None
         update = self._parser.update(service_info)
         if self._parser.bindkey and self._parser.decryption_failed and not self._parser.pending:
+            return None
+        return {k.key: v.native_value for k, v in update.entity_values.items()}
+
+    def _on_advertisement(self, service_info, change=None):
+        values = self._decode(service_info)
+        if values is None:
             if not self._key_failed:
                 _LOGGER.warning('%s: Can not decrypt the BLE advertisement, the key is wrong', self.device.name)
             self._key_failed = True
+            return
         results = []
-        for device_key, value in update.entity_values.items():
-            prop = self.properties.get(device_key.key)
-            if not prop or value.native_value is None:
+        for key, val in values.items():
+            prop = self.properties.get(key)
+            if not prop or val is None:
                 continue
-            val = value.native_value
             if prop.format.startswith(('int', 'uint')):
                 val = round(val)
             results.append({'siid': prop.siid, 'piid': prop.iid, 'value': val, 'code': 0})
