@@ -14,6 +14,7 @@ from datetime import datetime, timedelta
 
 from homeassistant.const import STATE_IDLE
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.components.camera import (
     DOMAIN as ENTITY_DOMAIN,
     Camera,
@@ -43,10 +44,16 @@ from .core.miot_spec import (
     MiotSpec,
     MiotService,
 )
+from .core.camera_p2p import (
+    CameraP2PError,
+    async_get_stream_url as async_get_p2p_stream_url,
+)
 
 _LOGGER = logging.getLogger(__name__)
 DATA_KEY = f'{ENTITY_DOMAIN}.{DOMAIN}'
 SCAN_INTERVAL = timedelta(seconds=60)
+# Seconds to reuse the P2P keys before asking the cloud again
+P2P_URL_TTL = 600
 
 SERVICE_TO_METHOD = {}
 
@@ -279,11 +286,19 @@ class CameraEntity(XEntity, BaseCameraEntity):
     _attr_camera_image = None
     _attr_stream_source = None
     _last_motion_time = None
+    _use_p2p_stream = False
+    _p2p_url = None
+    _p2p_url_time = 0.0
+    _p2p_error = None
 
     def on_init(self):
         BaseCameraEntity.__init__(self, self.hass)
         self._attr_brand = self.device_info.get('manufacturer')
         self._attr_model = self.device_info.get('model')
+        self._use_p2p_stream = self.custom_config_bool('use_p2p_stream', False)
+        if self._use_p2p_stream:
+            # Live video through the go2rtc of Home Assistant
+            self._attr_supported_features = CameraEntityFeature.STREAM
 
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
@@ -299,11 +314,70 @@ class CameraEntity(XEntity, BaseCameraEntity):
             self._attr_should_poll = False
             self.update_motion_video(self.device.props)
 
+    def on_device_update(self, data: dict, only_info=False):
+        super().on_device_update(data, only_info)
+        if not self._use_p2p_stream or only_info:
+            return
+        # The live video does not depend on the motion events of the cloud
+        available = self.device.available
+        if self._attr_available != available:
+            self._attr_available = available
+            if self.added:
+                self._async_write_ha_state()
+
     async def image_source(self):
         return self._attr_camera_image
 
     async def stream_source(self):
+        if self._use_p2p_stream:
+            return await self.async_get_p2p_url()
         return self._attr_stream_source
+
+    async def async_get_p2p_url(self):
+        """Return the go2rtc `xiaomi://` URL with fresh P2P keys of the camera."""
+        ttl = self.custom_config_integer('p2p_stream_ttl') or P2P_URL_TTL
+        if self._p2p_url and time.time() - self._p2p_url_time < ttl:
+            return self._p2p_url
+        cloud = self.device.cloud
+        if not cloud:
+            self._set_p2p_error('Live video needs the Xiaomi cloud of the device')
+            return self._p2p_url
+        extra = {}
+        if subtype := self.custom_config('p2p_stream_quality'):
+            extra['subtype'] = subtype
+        try:
+            url = await async_get_p2p_stream_url(
+                cloud, self.device.info.host, self.device.did, self.model, extra,
+            )
+        except CameraP2PError as exc:
+            # The old URL may still work: keep it until the cloud answers
+            self._set_p2p_error(str(exc))
+            return self._p2p_url
+        self._p2p_url = url
+        self._p2p_url_time = time.time()
+        self._set_p2p_error(None)
+        return url
+
+    def _set_p2p_error(self, error):
+        if error == self._p2p_error:
+            return
+        if error:
+            self.log.warning('Camera live video: %s', error)
+        self._p2p_error = error
+        self._attr_extra_state_attributes['p2p_stream_error'] = error
+        if self.added:
+            self.async_write_ha_state()
+
+    async def async_camera_image(self, width=None, height=None):
+        provider = getattr(self, 'webrtc_provider', None) if self._use_p2p_stream else None
+        if provider:
+            try:
+                if image := await provider.async_get_image(self, width=width, height=height):
+                    self._last_image = image
+                    return image
+            except HomeAssistantError as exc:
+                self.log.debug('Camera image from go2rtc failed: %s', exc)
+        return await super().async_camera_image(width, height)
 
     def update_motion_video(self, data: dict):
         tim = data.get('motion_video_time')

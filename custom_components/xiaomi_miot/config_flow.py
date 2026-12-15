@@ -1288,11 +1288,13 @@ def get_customize_options(hass, options={}, bool2selects=[], entity_id='', model
     if domain == 'camera' or re.search(r'camera|videodoll', model, re.I):
         bool2selects.extend([
             'keep_streaming', 'use_rtsp_stream', 'use_alarm_playlist',
-            'use_motion_stream', 'sub_motion_stream',
+            'use_motion_stream', 'sub_motion_stream', 'use_p2p_stream',
         ])
         options.update({
             'video_attribute': cv.string,
             'motion_stream_slice': cv.string,
+            'p2p_stream_quality': cv.string,
+            'p2p_stream_ttl': cv.string,
         })
 
     if domain == 'climate' or re.search(r'aircondition|acpartner|airrtc', model, re.I):
