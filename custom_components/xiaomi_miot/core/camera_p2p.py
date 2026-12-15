@@ -1,9 +1,10 @@
 """Live video of Xiaomi cameras through the go2rtc `xiaomi` source.
 
 The integration asks the Xiaomi cloud for the camera's P2P keys and returns a
-`xiaomi://` URL that already carries them. go2rtc (v1.9.13 and newer, bundled
-with Home Assistant) then connects to the camera in the local network itself,
-without its own Xiaomi login.
+`xiaomi://` URL that already carries them. go2rtc (v1.9.13 and newer) then
+connects to the camera in the local network itself, without its own Xiaomi
+login. The go2rtc bundled with Home Assistant runs without the `xiaomi` module:
+a separate go2rtc set as `go2rtc: url:` is needed.
 """
 from __future__ import annotations
 

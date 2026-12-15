@@ -155,7 +155,7 @@ climate.your_entity_id:
 camera.your_entity_id:
   video_attribute: 1   # https://github.com/al-one/hass-xiaomi-miot/issues/11#issuecomment-773054167
   keep_streaming: true # Continuously update stream address
-  use_p2p_stream: true # Live video through the go2rtc of Home Assistant (go2rtc v1.9.13+)
+  use_p2p_stream: true # Live video through go2rtc v1.9.13+ (a separate go2rtc set as `go2rtc: url:`, the built-in one has no xiaomi module)
   p2p_stream_quality: hd # Optional: hd, sd, auto or 0-5
 
 cover.your_entity_id:

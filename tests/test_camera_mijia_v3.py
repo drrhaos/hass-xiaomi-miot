@@ -68,3 +68,11 @@ async def test_p2p_stream_availability_follows_device(make_device, load_miot_spe
     device.available = False
     camera.on_device_update({"camera_control.on": True})
     assert camera.available is False
+
+
+async def test_p2p_stream_has_no_hls_worker(make_device, load_miot_spec):
+    # The HLS worker of HA cannot open xiaomi:// and would mark the camera unavailable
+    device, camera = _camera(make_device, load_miot_spec, {"use_p2p_stream": True})
+    assert await camera.async_create_stream() is None
+    assert camera.stream is None
+    device.cloud.async_request_api.assert_not_called()

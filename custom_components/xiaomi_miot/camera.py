@@ -368,6 +368,13 @@ class CameraEntity(XEntity, BaseCameraEntity):
         if self.added:
             self.async_write_ha_state()
 
+    async def async_create_stream(self):
+        if self._use_p2p_stream:
+            # The stream worker of HA (HLS) cannot open xiaomi:// and, while it
+            # retries, HA shows the camera as unavailable. go2rtc plays it.
+            return None
+        return await super().async_create_stream()
+
     async def async_camera_image(self, width=None, height=None):
         provider = getattr(self, 'webrtc_provider', None) if self._use_p2p_stream else None
         if provider:
