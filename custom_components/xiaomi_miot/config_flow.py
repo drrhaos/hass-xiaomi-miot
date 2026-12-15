@@ -1295,6 +1295,7 @@ def get_customize_options(hass, options={}, bool2selects=[], entity_id='', model
             'motion_stream_slice': cv.string,
             'p2p_stream_quality': cv.string,
             'p2p_stream_ttl': cv.string,
+            'go2rtc_url': cv.string,
         })
 
     if domain == 'climate' or re.search(r'aircondition|acpartner|airrtc', model, re.I):

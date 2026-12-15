@@ -44,6 +44,7 @@ from .core.miot_spec import (
     MiotSpec,
     MiotService,
 )
+from .core.camera_go2rtc import Go2rtcStream
 from .core.camera_p2p import (
     CameraP2PError,
     async_get_stream_url as async_get_p2p_stream_url,
@@ -290,15 +291,23 @@ class CameraEntity(XEntity, BaseCameraEntity):
     _p2p_url = None
     _p2p_url_time = 0.0
     _p2p_error = None
+    _go2rtc = None
 
     def on_init(self):
         BaseCameraEntity.__init__(self, self.hass)
         self._attr_brand = self.device_info.get('manufacturer')
         self._attr_model = self.device_info.get('model')
         self._use_p2p_stream = self.custom_config_bool('use_p2p_stream', False)
+        # Only the P2P cameras run WebRTC with go2rtc by themselves
+        self._supports_native_async_webrtc = self._use_p2p_stream
         if self._use_p2p_stream:
-            # Live video through the go2rtc of Home Assistant
+            # Live video through go2rtc
             self._attr_supported_features = CameraEntityFeature.STREAM
+            self._go2rtc = Go2rtcStream(
+                self.hass,
+                f'xiaomi_miot_{self.device.did}',
+                self.custom_config('go2rtc_url'),
+            )
 
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
@@ -333,10 +342,10 @@ class CameraEntity(XEntity, BaseCameraEntity):
             return await self.async_get_p2p_url()
         return self._attr_stream_source
 
-    async def async_get_p2p_url(self):
+    async def async_get_p2p_url(self, fresh=False):
         """Return the go2rtc `xiaomi://` URL with fresh P2P keys of the camera."""
         ttl = self.custom_config_integer('p2p_stream_ttl') or P2P_URL_TTL
-        if self._p2p_url and time.time() - self._p2p_url_time < ttl:
+        if not fresh and self._p2p_url and time.time() - self._p2p_url_time < ttl:
             return self._p2p_url
         cloud = self.device.cloud
         if not cloud:
@@ -376,15 +385,40 @@ class CameraEntity(XEntity, BaseCameraEntity):
         return await super().async_create_stream()
 
     async def async_camera_image(self, width=None, height=None):
-        provider = getattr(self, 'webrtc_provider', None) if self._use_p2p_stream else None
-        if provider:
+        if self._go2rtc:
             try:
-                if image := await provider.async_get_image(self, width=width, height=height):
+                image = await self._go2rtc.async_snapshot(self.async_get_p2p_url, width, height)
+            except HomeAssistantError as exc:
+                self.log.info('Camera image from go2rtc failed: %s', exc)
+            else:
+                if image:
                     self._last_image = image
                     return image
-            except HomeAssistantError as exc:
-                self.log.debug('Camera image from go2rtc failed: %s', exc)
         return await super().async_camera_image(width, height)
+
+    async def async_handle_async_webrtc_offer(self, offer_sdp, session_id, send_message):
+        if not self._go2rtc:
+            return await super().async_handle_async_webrtc_offer(offer_sdp, session_id, send_message)
+        config = self.async_get_webrtc_client_configuration()
+        await self._go2rtc.async_webrtc_offer(
+            self.async_get_p2p_url, offer_sdp, session_id, send_message,
+            config.configuration.ice_servers,
+        )
+
+    async def async_on_webrtc_candidate(self, session_id, candidate):
+        if not self._go2rtc:
+            return await super().async_on_webrtc_candidate(session_id, candidate)
+        await self._go2rtc.async_webrtc_candidate(session_id, candidate)
+
+    def close_webrtc_session(self, session_id):
+        if not self._go2rtc:
+            return super().close_webrtc_session(session_id)
+        self._go2rtc.close_session(session_id)
+
+    async def async_will_remove_from_hass(self):
+        if self._go2rtc:
+            self._go2rtc.close_all()
+        await super().async_will_remove_from_hass()
 
     def update_motion_video(self, data: dict):
         tim = data.get('motion_video_time')

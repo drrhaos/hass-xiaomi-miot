@@ -5,3 +5,4 @@ micloud>=0.5
 xiaomi-ble>=0.39.0
 ha-ffmpeg
 PyTurboJPEG
+go2rtc-client

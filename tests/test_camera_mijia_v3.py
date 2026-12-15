@@ -76,3 +76,15 @@ async def test_p2p_stream_has_no_hls_worker(make_device, load_miot_spec):
     assert await camera.async_create_stream() is None
     assert camera.stream is None
     device.cloud.async_request_api.assert_not_called()
+
+
+async def test_p2p_camera_runs_its_own_webrtc(make_device, load_miot_spec):
+    # HA's go2rtc provider cannot read a running xiaomi producer, so the camera
+    # must not hand its WebRTC to it
+    _, camera = _camera(make_device, load_miot_spec, {"use_p2p_stream": True})
+    assert camera._supports_native_async_webrtc is True
+    assert camera._go2rtc.name == "xiaomi_miot_test-device"
+
+    _, plain = _camera(make_device, load_miot_spec, {})
+    assert plain._supports_native_async_webrtc is False
+    assert plain._go2rtc is None
